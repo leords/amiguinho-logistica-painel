@@ -11,6 +11,7 @@ import {
   getStoredMockMode,
   setStoredMockMode
 } from './services/api';
+import { detectarParadasTelemetria } from './services/routingService';
 
 // Obtém data de hoje no formato YYYY-MM-DD
 const getTodayDateString = () => {
@@ -104,12 +105,17 @@ export default function App() {
       setRotaDetalhada(data);
       setLastSyncTime(new Date());
 
-      // Se for atualização silenciosa e houver dados de entregas atualizados, sincroniza o item na lista
-      if (data && isSilent) {
-        setJornadas((prev) =>
-          prev.map((j) => (j.id === jornadaId ? { ...j, ...data } : j))
-        );
-      }
+      // Analisa paradas e status em tempo real do veículo
+      const coords = data?.coordenadas || data?.localizacoes || [];
+      const paradasInfo = detectarParadasTelemetria(coords, data?.eventos || []);
+      const statusParada = paradasInfo.statusAtual;
+
+      setSelectedJornada((prev) => (prev && prev.id === jornadaId ? { ...prev, statusParada } : prev));
+
+      // Sincroniza o item na lista de jornadas
+      setJornadas((prev) =>
+        prev.map((j) => (j.id === jornadaId ? { ...j, ...(isSilent && data ? data : {}), statusParada } : j))
+      );
     } catch (err) {
       console.warn(`[LiveTracking] Erro ao sincronizar rota ${jornadaId}:`, err.message);
       if (!isSilent) {

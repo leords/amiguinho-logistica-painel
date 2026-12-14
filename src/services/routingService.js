@@ -85,6 +85,203 @@ export function calcularDistanciaPolylineKm(tracadoOuPontos) {
 }
 
 /**
+ * Formata duração em segundos para texto amigável em português (ex: "12 min", "1h 15m", "< 1 min").
+ */
+export function formatarDuracao(segundos) {
+  if (!segundos || isNaN(segundos) || segundos < 0) return '0 min';
+  const totalMin = Math.round(segundos / 60);
+  if (totalMin < 1) return '< 1 min';
+  if (totalMin < 60) return `${totalMin} min`;
+  const horas = Math.floor(totalMin / 60);
+  const minRestantes = totalMin % 60;
+  return minRestantes > 0 ? `${horas}h ${minRestantes.toString().padStart(2, '0')}m` : `${horas}h`;
+}
+
+/**
+ * Detecta paradas reais do veículo com base na telemetria GPS e vincula eventos de entrega.
+ * 
+ * Critérios técnicos:
+ * - Agrupamento espacial em raio configurável (padrão: 40 metros) para anular ruídos de GPS parado.
+ * - Duração mínima de permanência para qualificar parada (padrão: 180 segundos = 3 minutos).
+ * - Vincula automaticamente a parada ao evento de entrega mais próximo no espaço e tempo.
+ * - Identifica se o veículo está atualmente estacionado em tempo real e há quanto tempo.
+ * 
+ * @param {Array} coordenadas Lista cronológica de posições GPS
+ * @param {Array} eventos Lista de eventos (baixas de entrega, ocorrências)
+ * @param {Object} opcoes Configurações de sensibilidade
+ * @returns {Object} { paradas, tempoTotalParadoSegundos, tempoTotalMovimentoSegundos, statusAtual, ... }
+ */
+export function detectarParadasTelemetria(coordenadas, eventos = [], opcoes = {}) {
+  const { raioMetros = 40, minSegundos = 180 } = opcoes;
+
+  const resultadoVazio = {
+    paradas: [],
+    totalParadas: 0,
+    tempoTotalParadoSegundos: 0,
+    tempoTotalParadoFormatado: '0 min',
+    tempoTotalMovimentoSegundos: 0,
+    tempoTotalMovimentoFormatado: '0 min',
+    duracaoTotalRotaSegundos: 0,
+    duracaoTotalRotaFormatada: '0 min',
+    statusAtual: {
+      estaParado: false,
+      tempoParadoSegundos: 0,
+      duracaoTexto: '0 min',
+      velocidadeAtual: 0,
+    }
+  };
+
+  if (!coordenadas || !Array.isArray(coordenadas) || coordenadas.length < 2) {
+    return resultadoVazio;
+  }
+
+  // Normaliza e ordena coordenadas por data/hora
+  const coords = coordenadas
+    .map((c) => ({
+      ...c,
+      latitude: typeof c.latitude === 'string' ? parseFloat(c.latitude) : c.latitude,
+      longitude: typeof c.longitude === 'string' ? parseFloat(c.longitude) : c.longitude,
+      velocidade: Number(c.velocidadeKmH ?? c.velocidade ?? 0),
+      timestamp: new Date(c.dataHora || c.criadoEm).getTime(),
+    }))
+    .filter((c) => !isNaN(c.latitude) && !isNaN(c.longitude) && !isNaN(c.timestamp))
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  if (coords.length < 2) return resultadoVazio;
+
+  // Normaliza eventos
+  const evts = (eventos || [])
+    .map((e) => ({
+      ...e,
+      latitude: typeof e.latitude === 'string' ? parseFloat(e.latitude) : e.latitude,
+      longitude: typeof e.longitude === 'string' ? parseFloat(e.longitude) : e.longitude,
+      timestamp: new Date(e.dataHora || e.criadoEm).getTime(),
+    }))
+    .filter((e) => !isNaN(e.latitude) && !isNaN(e.longitude));
+
+  const paradas = [];
+  let cluster = [coords[0]];
+  let anchor = coords[0];
+
+  function processarCluster(pts, proximoPonto) {
+    // Exige pelo menos 2 pontos no mesmo raio para confirmar permanência (evita falso positivo em buracos de sinal)
+    if (!pts || pts.length < 2) return null;
+
+    const tIni = pts[0].timestamp;
+    const tFimCluster = pts[pts.length - 1].timestamp;
+    const avgLat = pts.reduce((acc, p) => acc + p.latitude, 0) / pts.length;
+    const avgLng = pts.reduce((acc, p) => acc + p.longitude, 0) / pts.length;
+
+    // Vincula eventos que ocorreram dentro de 80m do ponto de parada ou no intervalo do cluster
+    const eventosVinculados = evts.filter((e) => {
+      const dist = calcularDistanciaMetros(avgLat, avgLng, e.latitude, e.longitude);
+      return dist <= 80 || (dist <= 160 && e.timestamp >= tIni - 120000 && e.timestamp <= tFimCluster + 120000);
+    });
+
+    const ultimoClusterPt = pts[pts.length - 1];
+    const parouNoFinal = ultimoClusterPt.velocidade <= 3 || eventosVinculados.length > 0;
+
+    let tFim = tFimCluster;
+    if (proximoPonto) {
+      const gapProximoSeg = (proximoPonto.timestamp - tFimCluster) / 1000;
+      if (gapProximoSeg <= 90) {
+        tFim = proximoPonto.timestamp;
+      } else if (parouNoFinal) {
+        // Quando já há parada confirmada (vel <= 3 km/h ou entrega) e o GPS silenciou enquanto estacionado,
+        // desconta apenas o tempo estimado de deslocamento (~25 km/h) até o próximo ponto
+        const distProximo = calcularDistanciaMetros(avgLat, avgLng, proximoPonto.latitude, proximoPonto.longitude);
+        const tempoDeslocamentoEstSeg = Math.max(30, Math.round(distProximo / 7));
+        if (gapProximoSeg > tempoDeslocamentoEstSeg) {
+          tFim = proximoPonto.timestamp - tempoDeslocamentoEstSeg * 1000;
+        }
+      }
+    }
+
+    const duracaoSeg = Math.round((tFim - tIni) / 1000);
+
+    if (duracaoSeg >= minSegundos) {
+      return {
+        id: `parada-${pts[0].timestamp}`,
+        latitude: Number(avgLat.toFixed(6)),
+        longitude: Number(avgLng.toFixed(6)),
+        inicio: new Date(tIni).toISOString(),
+        fim: new Date(tFim).toISOString(),
+        duracaoSegundos: duracaoSeg,
+        duracaoFormatada: formatarDuracao(duracaoSeg),
+        pontosQtd: pts.length,
+        evento: eventosVinculados[0] || null,
+        eventosVinculados,
+      };
+    }
+    return null;
+  }
+
+  for (let i = 1; i < coords.length; i++) {
+    const pt = coords[i];
+    const dist = calcularDistanciaMetros(anchor.latitude, anchor.longitude, pt.latitude, pt.longitude);
+
+    if (dist <= raioMetros) {
+      cluster.push(pt);
+    } else {
+      const parada = processarCluster(cluster, pt);
+      if (parada) paradas.push(parada);
+      cluster = [pt];
+      anchor = pt;
+    }
+  }
+
+  // Verifica o último cluster (pode ser o destino final ou parada em andamento)
+  const paradaFinal = processarCluster(cluster, null);
+  if (paradaFinal) paradas.push(paradaFinal);
+
+  // Totais consolidados
+  const tInicioRota = coords[0].timestamp;
+  const tFimRota = coords[coords.length - 1].timestamp;
+  const duracaoTotalRotaSegundos = Math.max(0, Math.round((tFimRota - tInicioRota) / 1000));
+  const tempoTotalParadoSegundos = paradas.reduce((acc, p) => acc + p.duracaoSegundos, 0);
+  const tempoTotalMovimentoSegundos = Math.max(0, duracaoTotalRotaSegundos - tempoTotalParadoSegundos);
+
+  // Status em tempo real no último ponto
+  const ultimoPonto = coords[coords.length - 1];
+  const velocidadeAtual = Math.round(ultimoPonto.velocidade || 0);
+
+  // Calcula quanto tempo o veículo está no mesmo raio a partir do final
+  let idxInicioParadaAtual = coords.length - 1;
+  for (let i = coords.length - 2; i >= 0; i--) {
+    const d = calcularDistanciaMetros(ultimoPonto.latitude, ultimoPonto.longitude, coords[i].latitude, coords[i].longitude);
+    if (d <= raioMetros) {
+      idxInicioParadaAtual = i;
+    } else {
+      break;
+    }
+  }
+
+  const tempoParadoAtualSegundos = Math.max(
+    0,
+    Math.round((ultimoPonto.timestamp - coords[idxInicioParadaAtual].timestamp) / 1000)
+  );
+
+  const estaParado = velocidadeAtual <= 3 && tempoParadoAtualSegundos >= 60;
+
+  return {
+    paradas,
+    totalParadas: paradas.length,
+    tempoTotalParadoSegundos,
+    tempoTotalParadoFormatado: formatarDuracao(tempoTotalParadoSegundos),
+    tempoTotalMovimentoSegundos,
+    tempoTotalMovimentoFormatado: formatarDuracao(tempoTotalMovimentoSegundos),
+    duracaoTotalRotaSegundos,
+    duracaoTotalRotaFormatada: formatarDuracao(duracaoTotalRotaSegundos),
+    statusAtual: {
+      estaParado,
+      tempoParadoSegundos: tempoParadoAtualSegundos,
+      duracaoTexto: formatarDuracao(tempoParadoAtualSegundos),
+      velocidadeAtual,
+    }
+  };
+}
+
+/**
  * Filtro rigoroso de telemetria antes de enviar ao Map Matching:
  * 1. Descarta pontos com erro de precisão excessivo (> 40m), causados por perda de satélite.
  * 2. Remove micro-oscilações quando o veículo está parado ou manobrando (< 10 metros).

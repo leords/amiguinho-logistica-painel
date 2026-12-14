@@ -130,10 +130,17 @@ export default function JornadaCard({
 
         {/* Badge Semântica de Status */}
         {isEmAndamento ? (
-          <span className="badgeAlerta !text-[10px] !py-0.5 !px-2 shrink-0">
-            <span className="w-2 h-2 rounded-full bg-[#e67700] animate-pulse"></span>
-            EM ANDAMENTO
-          </span>
+          jornada.statusParada?.estaParado ? (
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-black px-2 py-0.5 rounded bg-[#fff4e6] text-[#d9480f] border border-[#ffd8a8] shrink-0 animate-pulse">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#d9480f]"></span>
+              PARADO {jornada.statusParada.duracaoTexto.toUpperCase()}
+            </span>
+          ) : (
+            <span className="badgeAlerta !text-[10px] !py-0.5 !px-2 shrink-0">
+              <span className="w-2 h-2 rounded-full bg-[#e67700] animate-pulse"></span>
+              EM ANDAMENTO
+            </span>
+          )
         ) : (
           <span className="badgeSucesso !text-[10px] !py-0.5 !px-2 shrink-0">
             <CheckCircle className="w-3 h-3 text-[#2f9e44]" />

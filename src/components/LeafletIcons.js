@@ -109,3 +109,32 @@ export const createEventIcon = (tipoEvento = '', isFocused = false) => {
     popupAnchor: [0, -outerSize / 2],
   });
 };
+
+// Marcador de Parada do Veículo (Permanência estacionado > 3 minutos)
+export const createStopIcon = (duracaoTexto = '', temEntrega = false) => {
+  // Cor: Laranja escuro (#d9480f) ou Âmbar (#e8590c)
+  const pinColor = temEntrega ? '#d9480f' : '#e67700';
+
+  return L.divIcon({
+    className: 'custom-leaflet-stop-marker',
+    html: `
+      <div style="position: relative; display: flex; flex-direction: column; align-items: center; cursor: pointer;">
+        ${duracaoTexto ? `
+          <div style="background: #1a1f2e; color: #ffffff; font-size: 10px; font-weight: 800; font-family: monospace; padding: 1.5px 6px; border-radius: 9999px; border: 1.5px solid ${pinColor}; white-space: nowrap; margin-bottom: 3px; box-shadow: 0 2px 6px rgba(0,0,0,0.3); pointer-events: none;">
+            ⏸️ ${duracaoTexto}
+          </div>
+        ` : ''}
+        <div style="position: relative; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center;">
+          <div style="position: absolute; width: 28px; height: 28px; background: ${pinColor}; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); border: 2.5px solid #ffffff; box-shadow: 0 4px 10px rgba(217, 72, 15, 0.4);"></div>
+          <svg style="position: relative; z-index: 2; width: 13px; height: 13px; color: #ffffff; margin-bottom: 3px;" viewBox="0 0 24 24" fill="currentColor">
+            <rect x="6" y="4" width="4" height="16" rx="1.5"></rect>
+            <rect x="14" y="4" width="4" height="16" rx="1.5"></rect>
+          </svg>
+        </div>
+      </div>
+    `,
+    iconSize: [60, 52],
+    iconAnchor: [30, 52],
+    popupAnchor: [0, -52],
+  });
+};

@@ -5,7 +5,8 @@ import logoImg from '../assets/logo.png';
 import { 
   createStartIcon, 
   createEndIcon, 
-  createEventIcon 
+  createEventIcon,
+  createStopIcon
 } from './LeafletIcons';
 import { 
   Loader2, 
@@ -24,9 +25,14 @@ import {
   Compass,
   RefreshCw,
   Route,
-  Radio
+  Radio,
+  Pause
 } from 'lucide-react';
-import { obterTracadoAjustadoAsRuas, calcularDistanciaPolylineKm } from '../services/routingService';
+import { 
+  obterTracadoAjustadoAsRuas, 
+  calcularDistanciaPolylineKm,
+  detectarParadasTelemetria 
+} from '../services/routingService';
 
 // Coordenadas centrais oficiais de Canoinhas - SC
 const CANOINHAS_CENTER = [-26.1772, -50.3900];
@@ -156,6 +162,7 @@ export default function MapaRota({
   const [modoTracado, setModoTracado] = useState('ruas'); // 'ruas' (ajustado às vias via OSRM) | 'gps' (linhas diretas entre pontos)
   const [carregandoRuas, setCarregandoRuas] = useState(false);
   const [mostrarPontosBrutos, setMostrarPontosBrutos] = useState(false);
+  const [mostrarParadas, setMostrarParadas] = useState(true);
   const markerRefs = useRef({});
 
   // Contador em segundos desde a última atualização silenciosa de telemetria
@@ -288,6 +295,11 @@ export default function MapaRota({
     });
   }, [eventos, listaPedidos]);
 
+  // Auditoria e detecção de paradas do veículo (> 3 minutos parado)
+  const dadosParadas = useMemo(() => {
+    return detectarParadasTelemetria(sortedCoordenadas, eventosComPedido);
+  }, [sortedCoordenadas, eventosComPedido]);
+
   // Identifica as coordenadas do pedido selecionado (para animação e foco)
   const targetLocation = useMemo(() => {
     if (!focusedPedido) return null;
@@ -336,14 +348,17 @@ export default function MapaRota({
     return () => clearTimeout(timer);
   }, [focusedPedido, targetLocation]);
 
-  // Calcula todos os bounds (coordenadas + eventos) para enquadramento perfeito
+  // Calcula todos os bounds (coordenadas + eventos + paradas) para enquadramento perfeito
   const allBounds = useMemo(() => {
     const coords = (activePolylinePositions && activePolylinePositions.length > 0 ? activePolylinePositions : polylinePositions).slice();
     eventos.forEach((e) => {
       coords.push([e.latitude, e.longitude]);
     });
+    dadosParadas.paradas.forEach((p) => {
+      coords.push([p.latitude, p.longitude]);
+    });
     return coords;
-  }, [activePolylinePositions, polylinePositions, eventos]);
+  }, [activePolylinePositions, polylinePositions, eventos, dadosParadas.paradas]);
 
   // Ponto inicial e ponto final
   const pontoPartida = sortedCoordenadas.length > 0 ? sortedCoordenadas[0] : null;
@@ -543,6 +558,10 @@ export default function MapaRota({
                     <span className="w-3 h-3 rounded-full bg-[#e67700] border-2 border-white shadow-xs shrink-0"></span>
                     <span className="text-[#495057] font-semibold">Cliente Ausente</span>
                   </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-[#d9480f] border-2 border-white shadow-xs shrink-0"></span>
+                    <span className="text-[#495057] font-semibold">Parada (&gt; 3 min)</span>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-[#eaecef] text-[10px] text-[#868e96] font-medium">
@@ -628,6 +647,23 @@ export default function MapaRota({
           >
             <Radio className={`w-3.5 h-3.5 ${mostrarPontosBrutos ? 'text-[#ff8c00]' : 'text-[#868e96]'}`} />
             <span>{mostrarPontosBrutos ? 'Ocultar Pontos' : 'Pontos GPS'}</span>
+          </button>
+        )}
+
+        {/* Toggle para Exibir/Ocultar Paradas do Veículo */}
+        {dadosParadas.totalParadas > 0 && (
+          <button
+            type="button"
+            onClick={() => setMostrarParadas((prev) => !prev)}
+            className={`h-9 px-3 rounded-full text-xs font-bold border transition-all shadow-xs flex items-center gap-1.5 cursor-pointer ${
+              mostrarParadas
+                ? 'bg-[#fff4e6] text-[#d9480f] border-[#ffd8a8] hover:bg-[#ffe8cc]'
+                : 'bg-white text-[#495057] border-[#dee2e6] hover:bg-[#f8f9fa]'
+            }`}
+            title="Exibir ou ocultar no mapa as paradas prolongadas do veículo (> 3 minutos)"
+          >
+            <Pause className={`w-3.5 h-3.5 ${mostrarParadas ? 'text-[#d9480f]' : 'text-[#868e96]'}`} />
+            <span>Paradas ({dadosParadas.totalParadas})</span>
           </button>
         )}
 
@@ -902,6 +938,74 @@ export default function MapaRota({
                     <span className="font-mono text-[10px]">
                       {evento.latitude.toFixed(4)}, {evento.longitude.toFixed(4)}
                     </span>
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
+
+        {/* 4. Marcadores de Paradas Auditadas do Veículo (> 3 min) */}
+        {mostrarParadas && dadosParadas.paradas.map((parada, idx) => {
+          const evento = parada.evento || (parada.eventosVinculados && parada.eventosVinculados[0]);
+          return (
+            <Marker
+              key={parada.id || `parada-${idx}`}
+              position={[parada.latitude, parada.longitude]}
+              icon={createStopIcon(parada.duracaoFormatada, Boolean(evento))}
+            >
+              <Popup>
+                <div className="p-3.5 min-w-[260px] max-w-[320px]">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="font-mono text-[11px] font-black uppercase tracking-wide px-2 py-0.5 rounded bg-[#fff4e6] text-[#d9480f] border border-[#ffd8a8] flex items-center gap-1">
+                      ⏸️ {parada.duracaoFormatada}
+                    </span>
+                    <span className="text-[10px] text-[#868e96] font-mono bg-[#f8f9fa] border border-[#dee2e6] px-1.5 py-0.5 rounded">
+                      Parada #{idx + 1}
+                    </span>
+                  </div>
+
+                  <h5 className="font-extrabold text-[#1a1f2e] text-sm leading-snug">
+                    {evento ? (evento.clienteNome || 'Entrega Concluída') : 'Parada do Veículo'}
+                  </h5>
+
+                  {evento ? (
+                    <div className="mt-2 p-2 bg-[#f8f9fa] rounded-[8px] border border-[#eaecef] text-xs text-[#495057] space-y-1">
+                      <p className="flex items-center gap-1.5 font-bold text-[#2b8a3e]">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        <span>{evento.tipoEvento ? evento.tipoEvento.replace(/_/g, ' ') : 'Entrega Realizada'}</span>
+                      </p>
+                      {evento.endereco && (
+                        <p className="text-[11px] text-[#6c757d] leading-relaxed">
+                          {evento.endereco}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-[#868e96] mt-1 leading-relaxed">
+                      Veículo permaneceu estacionado nesta localização sem registro de baixa ou ocorrência.
+                    </p>
+                  )}
+
+                  <div className="mt-2.5 pt-2 border-t border-[#eaecef] text-xs text-[#495057] space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#868e96] flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-[#868e96]" />
+                        <span>Período:</span>
+                      </span>
+                      <strong className="text-[#1a1f2e]">
+                        {formatDateTime(parada.inicio)} às {formatDateTime(parada.fim)}
+                      </strong>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-[#868e96]">Tempo Parado:</span>
+                      <strong className="text-[#d9480f] font-mono font-bold">
+                        {parada.duracaoFormatada} ({parada.duracaoSegundos}s)
+                      </strong>
+                    </div>
+                    <p className="text-[10px] text-[#868e96] font-mono pt-0.5">
+                      Coord: {parada.latitude.toFixed(5)}, {parada.longitude.toFixed(5)} ({parada.pontosQtd} pontos)
+                    </p>
                   </div>
                 </div>
               </Popup>

@@ -9,9 +9,10 @@ import {
   CheckCircle,
   AlertTriangle,
   Radio,
-  Gauge
+  Gauge,
+  Pause
 } from 'lucide-react';
-import { calcularDistanciaPolylineKm } from '../services/routingService';
+import { calcularDistanciaPolylineKm, detectarParadasTelemetria } from '../services/routingService';
 
 export default function ResumoJornada({ 
   jornada, 
@@ -63,6 +64,11 @@ export default function ResumoJornada({
   const horaUltima = ultimaCoordenada ? formatTime(ultimaCoordenada.dataHora) : '--:--';
 
   const isEmAndamento = jornada.status === 'EM ANDAMENTO' || jornada.status === 'EM_ANDAMENTO';
+
+  // Análise de paradas e tempos com filtro espacial anti-ruído
+  const dadosParadas = useMemo(() => {
+    return detectarParadasTelemetria(coordenadas, eventos);
+  }, [coordenadas, eventos]);
 
   // Distância percorrida com suporte a cálculo dinâmico de alta precisão
   const distanciaExibida = useMemo(() => {
@@ -119,10 +125,17 @@ export default function ResumoJornada({
                   <span className="text-[#868e96] underline">✕ Desfocar</span>
                 </button>
               ) : isEmAndamento ? (
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-[#fff4e6] text-[#d9480f] border border-[#ffd8a8]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#ff8c00] animate-pulse" />
-                  EM ROTA
-                </span>
+                dadosParadas.statusAtual.estaParado ? (
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-black px-2 py-0.5 rounded bg-[#fff4e6] text-[#d9480f] border border-[#ffd8a8] animate-pulse">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#d9480f]" />
+                    PARADO HÁ {dadosParadas.statusAtual.duracaoTexto.toUpperCase()}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded bg-[#ebfbee] text-[#2b8a3e] border border-[#b2f2bb]">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#2f9e44] animate-pulse" />
+                    EM MOVIMENTO {dadosParadas.statusAtual.velocidadeAtual > 0 ? `(${dadosParadas.statusAtual.velocidadeAtual} km/h)` : ''}
+                  </span>
+                )
               ) : (
                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-[#ebfbee] text-[#2b8a3e] border border-[#b2f2bb]">
                   <CheckCircle className="w-3 h-3 text-[#2b8a3e]" />
@@ -207,6 +220,49 @@ export default function ResumoJornada({
               </p>
               <p className="text-xs font-black text-[#1a1f2e] mt-0.5 leading-none font-mono">
                 {isLoadingRota ? '...' : `${distanciaExibida.toFixed(1)} km`}
+              </p>
+            </div>
+          </div>
+
+          {/* Tempo Parado (Auditoria de Permanência Estacionado > 3 min) */}
+          <div 
+            className="h-9 flex items-center gap-2 bg-[#f8f9fa] border border-[#dee2e6] rounded-[8px] px-2.5"
+            title={dadosParadas.totalParadas > 0 ? `${dadosParadas.totalParadas} ${dadosParadas.totalParadas === 1 ? 'parada registrada' : 'paradas registradas'} (> 3 min). Total: ${dadosParadas.tempoTotalParadoFormatado}` : 'Nenhuma parada longa (> 3 min) registrada'}
+          >
+            <div className="w-5 h-5 rounded-full bg-[#fff4e6] text-[#d9480f] flex items-center justify-center shrink-0">
+              <Pause className="w-3 h-3" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <p className="text-[9px] text-[#868e96] uppercase font-bold leading-none">
+                  Tempo Parado
+                </p>
+                {dadosParadas.totalParadas > 0 && (
+                  <span className="text-[9px] font-bold text-[#d9480f] bg-[#ffe8cc] px-1 py-0.2 rounded font-mono">
+                    {dadosParadas.totalParadas} {dadosParadas.totalParadas === 1 ? 'parada' : 'paradas'}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs font-black text-[#d9480f] mt-0.5 leading-none font-mono">
+                {isLoadingRota ? '...' : dadosParadas.tempoTotalParadoFormatado}
+              </p>
+            </div>
+          </div>
+
+          {/* Tempo em Movimento / Deslocamento */}
+          <div 
+            className="h-9 flex items-center gap-2 bg-[#f8f9fa] border border-[#dee2e6] rounded-[8px] px-2.5"
+            title={`Tempo de deslocamento do veículo em trânsito: ${dadosParadas.tempoTotalMovimentoFormatado}`}
+          >
+            <div className="w-5 h-5 rounded-full bg-[#ebfbee] text-[#2b8a3e] flex items-center justify-center shrink-0">
+              <Truck className="w-3 h-3" />
+            </div>
+            <div>
+              <p className="text-[9px] text-[#868e96] uppercase font-bold leading-none">
+                Em Trânsito
+              </p>
+              <p className="text-xs font-black text-[#2b8a3e] mt-0.5 leading-none font-mono">
+                {isLoadingRota ? '...' : dadosParadas.tempoTotalMovimentoFormatado}
               </p>
             </div>
           </div>
